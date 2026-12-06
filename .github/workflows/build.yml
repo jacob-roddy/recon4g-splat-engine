@@ -1,0 +1,118 @@
+# Windows build of the 3D splat engine used by Recon4G's Drone Map & 3D (OpenSplat, AGPL-3.0, built unmodified from its
+# tagged source). Two packages: "cpu" (any PC, slow) and "nvidia" (NVIDIA graphics card, fast).
+# Runs when this file changes, or from Actions > "Build and publish the engine" > Run workflow. It publishes the zips
+# (split into parts under 2 GB when needed), their SHA-256 and the source links as the release opensplat-<version>.
+name: Build and publish the engine
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+permissions:
+  contents: read
+env:
+  OPENSPLAT_REPO: https://github.com/WebODM/OpenSplat
+  OPENSPLAT_TAG: v1.2.2
+  OPENSPLAT_COMMIT: 62fd86fe3b62644b65890557ad9bf397abdc7cfb
+  OPENCV_URL: https://github.com/opencv/opencv/releases/download/4.9.0/opencv-4.9.0-windows.exe
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: cpu
+            runtime: CPU
+            torch: https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-2.1.2%2Bcpu.zip
+          - flavor: nvidia
+            runtime: CUDA
+            torch: https://download.pytorch.org/libtorch/cu124/libtorch-win-shared-with-deps-2.6.0%2Bcu124.zip
+    steps:
+      - name: Source (tagged release, checked against its commit)
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$OPENSPLAT_TAG" "$OPENSPLAT_REPO" src
+          test "$(git -C src rev-parse HEAD)" = "$OPENSPLAT_COMMIT"
+      - name: CUDA 12.4 (Visual Studio 2022 17.10+ needs 12.4 or newer)
+        if: matrix.runtime == 'CUDA'
+        uses: Jimver/cuda-toolkit@v0.2.24
+        with:
+          cuda: '12.4.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "cusparse", "cusparse_dev", "cusolver", "cusolver_dev", "cufft", "cufft_dev", "nvtx", "nvrtc", "nvrtc_dev", "thrust", "visual_studio_integration"]'
+      - name: libtorch and OpenCV
+        shell: bash
+        run: |
+          curl -fsSL -o torch.zip "${{ matrix.torch }}"
+          7z x -y torch.zip -oC:/deps > /dev/null
+          curl -fsSL -o opencv.exe "$OPENCV_URL"
+          7z x -y opencv.exe -oC:/deps > /dev/null
+          ls C:/deps
+      - name: Build
+        shell: bash
+        run: |
+          # build setting only (the source is not changed): CUDA 12 has no nvToolsExt library; libtorch only needs the NVTX headers
+          printf 'if(NOT TARGET CUDA::nvToolsExt)\n  add_library(CUDA::nvToolsExt INTERFACE IMPORTED)\nendif()\n' > "$GITHUB_WORKSPACE/nvtx_stub.cmake"
+          mkdir src/build && cd src/build
+          cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:/deps/libtorch -DOPENCV_DIR=C:/deps/opencv/build -DOpenCV_RUNTIME=vc16 -DOpenCV_ARCH=x64 \
+                -DCMAKE_PROJECT_INCLUDE="$GITHUB_WORKSPACE/nvtx_stub.cmake" -DGPU_RUNTIME=${{ matrix.runtime }} -DCMAKE_CUDA_ARCHITECTURES="61;70;75;80;86;89;90" -DCMAKE_BUILD_TYPE=Release ..
+          cmake --build . --config Release --target opensplat
+      - name: Package
+        shell: bash
+        run: |
+          P=opensplat-${OPENSPLAT_TAG#v}-windows-${{ matrix.flavor }}
+          mkdir -p "$P"
+          cp src/build/Release/opensplat.exe "$P/"
+          cp C:/deps/libtorch/lib/*.dll "$P/"
+          cp C:/deps/opencv/build/x64/vc16/bin/opencv_world490.dll "$P/"
+          if [ "${{ matrix.runtime }}" = "CUDA" ]; then cp "$CUDA_PATH"/bin/cudart64_*.dll "$P/" || true; fi
+          cp src/LICENSE.txt "$P/LICENSE-OpenSplat-AGPL-3.0.txt"
+          cat > "$P/SOURCE.txt" <<EOF
+          OpenSplat ${OPENSPLAT_TAG}, built unmodified from its source code:
+          ${OPENSPLAT_REPO}/tree/${OPENSPLAT_TAG} (commit ${OPENSPLAT_COMMIT}).
+          License: GNU Affero General Public License 3.0 (LICENSE-OpenSplat-AGPL-3.0.txt).
+          Built with libtorch (${{ matrix.flavor == 'nvidia' && '2.6.0, CUDA 12.4' || '2.1.2, CPU' }}; BSD-style license, notices in the libtorch download) and
+          OpenCV 4.9.0 (Apache License 2.0). Build recipe: .github/workflows/build.yml in https://github.com/jacob-roddy/recon4g-splat-engine
+          It is a separate program; Recon4G runs it and does not include it.
+          EOF
+          "$P/opensplat.exe" --version
+          7z a -tzip -mx=7 "$P.zip" "$P" > /dev/null
+          sha256sum "$P.zip" | tee "$P.zip.sha256"
+          ls -la "$P.zip"
+          # GitHub release files must be under 2 GB: split bigger zips into parts (join them in order to get the zip)
+          if [ $(stat -c %s "$P.zip") -gt 1900000000 ]; then split -b 1900000000 -d -a 3 "$P.zip" "$P.zip.part"; rm "$P.zip"; sha256sum "$P".zip.part* | tee "$P.parts.sha256"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opensplat-windows-${{ matrix.flavor }}
+          path: |
+            opensplat-*.zip*
+            opensplat-*.sha256
+          retention-days: 30
+          compression-level: 0
+  release:
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Release opensplat-${{ env.OPENSPLAT_TAG }}
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cd dist && ls -la
+          T="opensplat-${OPENSPLAT_TAG#v}"
+          cat > notes.md <<EOF
+          OpenSplat ${OPENSPLAT_TAG} for Windows, built unmodified from ${OPENSPLAT_REPO}/tree/${OPENSPLAT_TAG} (commit ${OPENSPLAT_COMMIT}).
+          License: GNU Affero General Public License 3.0. Source code: ${OPENSPLAT_REPO}/tree/${OPENSPLAT_TAG}. Build recipe: .github/workflows/build.yml (run ${{ github.run_id }}).
+          - cpu: any Windows PC (slow). nvidia: NVIDIA graphics card (fast). A zip in parts (.part000, .part001, …) is the zip cut in order.
+
+          SHA-256:
+          \`\`\`
+          $(cat *.sha256)
+          \`\`\`
+          EOF
+          gh release view "$T" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$T" -R "$GITHUB_REPOSITORY" --title "OpenSplat ${OPENSPLAT_TAG#v} for Windows" --notes-file notes.md
+          gh release edit "$T" -R "$GITHUB_REPOSITORY" --notes-file notes.md
+          gh release upload "$T" -R "$GITHUB_REPOSITORY" --clobber opensplat-*
