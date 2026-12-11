@@ -139,4 +139,4 @@ jobs:
           EOF
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "AI helper (llama.cpp + Qwen 3.5 9B) for Windows" --notes-file notes.md
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file notes.md
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber r4g-ai-engine-windows.zip* qwen3.5-9b-* *.sha256 MODEL-LICENSE.txt
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber r4g-ai-engine-windows.zip qwen3.5-9b-* *.sha256 MODEL-LICENSE.txt   # each file once (the .zip* pattern also matched the .zip.sha256 file)
