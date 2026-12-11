@@ -1,0 +1,142 @@
+# Windows build of the AI helper used by Recon4G's ForgeMotion (AI scene helper), and the AI model it runs.
+#   - Engine: llama.cpp's server (MIT license), built unmodified from the llama.cpp source that ships inside the
+#     llama-cpp-python 0.3.38 source package on PyPI (checked by SHA-256). One package for every Windows PC: the
+#     processor parts for any CPU, and the graphics-card part (Vulkan: NVIDIA, AMD and Intel cards), picked when it starts.
+#   - Model: Qwen 3.5 9B (Apache License 2.0), the Q4_K_M file and its picture reader (mmproj), copied unmodified and
+#     checked by SHA-256, cut into parts under 2 GB.
+# A push of this file builds everything and keeps the files with the run (90 days). Publishing is a separate, manual step:
+# Actions > "AI helper: build and publish" > Run workflow, with the number of the run whose files are published (the
+# Recon4G app checks the SHA-256 of every file it downloads, so the published files must be exactly those).
+name: 'AI helper: build and publish'
+on:
+  push:
+    paths: ['.github/workflows/ai.yml']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Publish the files of this run (its number in the address of the run page)
+        required: true
+permissions:
+  contents: read
+env:
+  TAG: ai-1
+  SRC_URL: https://files.pythonhosted.org/packages/6c/50/e3eba8a25c3927659da15d80bdc3f5ce8692f4f7cda16eeabde5185e1164/llama_cpp_python-0.3.38.tar.gz
+  SRC_SHA256: 0570c9736b5e2a239b651da18687238eeba7fc2369dcdfd8cbb009dc1321e23f
+  VULKAN_VERSION: 1.4.313.2
+  MODEL_REPO: ai/qwen3.5
+  MODEL_SHA256: 03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8
+  MMPROJ_SHA256: f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f
+jobs:
+  engine:
+    if: github.event_name == 'push'
+    runs-on: windows-2022
+    steps:
+      - name: Source (llama.cpp inside llama-cpp-python 0.3.38, checked by SHA-256)
+        shell: bash
+        run: |
+          curl -fsSL -o src.tar.gz "$SRC_URL"
+          echo "$SRC_SHA256  src.tar.gz" | sha256sum -c -
+          tar xzf src.tar.gz
+          mv llama_cpp_python-0.3.38/vendor/llama.cpp llama.cpp
+      - name: Vulkan SDK (to build the graphics-card part)
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\vk.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP\vk.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with: { arch: x64 }
+      - name: Build (unmodified source; build settings only)
+        shell: bash
+        run: |
+          cd llama.cpp
+          cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake \
+            -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_VULKAN=ON \
+            -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build --config Release -j 4 --target llama-server
+          ls build/bin/Release
+      - name: Package
+        shell: bash
+        run: |
+          P=r4g-ai-engine-windows
+          mkdir -p "$P"
+          cp llama.cpp/build/bin/Release/*.exe llama.cpp/build/bin/Release/*.dll "$P/"
+          cp llama.cpp/LICENSE "$P/LICENSE-llama.cpp-MIT.txt"
+          cat > "$P/SOURCE.txt" <<EOF
+          llama.cpp server, built unmodified from the llama.cpp source inside llama-cpp-python 0.3.38 (PyPI):
+          $SRC_URL (SHA-256 $SRC_SHA256).
+          License: MIT (LICENSE-llama.cpp-MIT.txt). Build recipe: .github/workflows/ai.yml in https://github.com/jacob-roddy/recon4g-splat-engine
+          It is a separate program; Recon4G runs it on the user's own computer.
+          EOF
+          "$P/llama-server.exe" --version
+          "$P/llama-server.exe" --list-devices || true
+          7z a -tzip -mx=7 "$P.zip" "$P" > /dev/null
+          sha256sum "$P.zip" | tee "$P.zip.sha256"
+          ls -la "$P.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-engine
+          path: r4g-ai-engine-windows.zip*
+          retention-days: 90
+          compression-level: 0
+  model:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Model files (Qwen 3.5 9B, Apache 2.0, unmodified, checked by SHA-256)
+        run: |
+          get() { # registry blob by its SHA-256
+            T=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$MODEL_REPO:pull" | jq -r .token)
+            curl -fsSL -H "Authorization: Bearer $T" -o "$2" "https://registry-1.docker.io/v2/$MODEL_REPO/blobs/sha256:$1"
+            echo "$1  $2" | sha256sum -c -
+          }
+          get "$MODEL_SHA256" qwen3.5-9b-q4_k_m.gguf
+          get "$MMPROJ_SHA256" qwen3.5-9b-mmproj-f16.gguf
+          sha256sum *.gguf | tee model.sha256
+          split -b 1900000000 -d -a 3 qwen3.5-9b-q4_k_m.gguf qwen3.5-9b-q4_k_m.gguf.part
+          rm qwen3.5-9b-q4_k_m.gguf
+          sha256sum qwen3.5-9b-q4_k_m.gguf.part* | tee model.parts.sha256
+          cat > MODEL-LICENSE.txt <<EOF
+          Qwen 3.5 9B by the Qwen team (Alibaba Cloud), Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+          Model page: https://huggingface.co/Qwen/Qwen3.5-9B . Files: Q4_K_M quantization and the F16 picture reader (mmproj),
+          copied unmodified from the Docker Hub model catalog (ai/qwen3.5, tag 9b-q4_K_M). The model file is cut into parts in
+          order (.part000, .part001, ...): joined, they are the file with SHA-256 $MODEL_SHA256.
+          EOF
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-model
+          path: |
+            qwen3.5-9b-*
+            model*.sha256
+            MODEL-LICENSE.txt
+          retention-days: 90
+          compression-level: 0
+  publish:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the files of run ${{ inputs.run_id }} as release ${{ env.TAG }}
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir dist && cd dist
+          gh run download "${{ inputs.run_id }}" -R "$GITHUB_REPOSITORY" -n ai-engine
+          gh run download "${{ inputs.run_id }}" -R "$GITHUB_REPOSITORY" -n ai-model
+          ls -la
+          cat > notes.md <<EOF
+          The AI helper for Recon4G's ForgeMotion (runs on the user's own Windows PC; nothing is sent anywhere).
+          - r4g-ai-engine-windows.zip: llama.cpp server (MIT), built unmodified from the llama.cpp source in llama-cpp-python 0.3.38 (PyPI). Build recipe: .github/workflows/ai.yml (run ${{ inputs.run_id }}).
+          - qwen3.5-9b-*: Qwen 3.5 9B (Apache License 2.0), unmodified; the model file is cut into parts in order. See MODEL-LICENSE.txt.
+
+          SHA-256:
+          \`\`\`
+          $(cat *.sha256)
+          \`\`\`
+          EOF
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "AI helper (llama.cpp + Qwen 3.5 9B) for Windows" --notes-file notes.md
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file notes.md
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber r4g-ai-engine-windows.zip* qwen3.5-9b-* *.sha256 MODEL-LICENSE.txt
