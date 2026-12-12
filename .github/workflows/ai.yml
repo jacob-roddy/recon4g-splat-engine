@@ -4,6 +4,9 @@
 #     processor parts for any CPU, and the graphics-card part (Vulkan: NVIDIA, AMD and Intel cards), picked when it starts.
 #   - Model: Qwen 3.5 9B (Apache License 2.0), the Q4_K_M file and its picture reader (mmproj), copied unmodified and
 #     checked by SHA-256, cut into parts under 2 GB.
+# ai-2 (2026-12-12): the engine is built with the shared Microsoft C/C++ runtime, as llama.cpp's own Windows releases are. ai-1 linked
+# a private copy of the runtime into every DLL, so a file opened in one DLL was read in another and the server stopped at once
+# while loading any model (Windows code 0xC0000409). The runtime DLLs (Microsoft Visual C++ Redistributable, app-local) are in the zip.
 # A push of this file builds everything and keeps the files with the run (90 days). Publishing is a separate, manual step:
 # Actions > "AI helper: build and publish" > Run workflow, with the number of the run whose files are published (the
 # Recon4G app checks the SHA-256 of every file it downloads, so the published files must be exactly those).
@@ -14,12 +17,16 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Publish the files of this run (its number in the address of the run page)
+        description: Publish the engine of this run (its number in the address of the run page)
         required: true
+      model_run_id:
+        description: Publish the model files of this run (unchanged since ai-1)
+        required: true
+        default: '48806098940'
 permissions:
   contents: read
 env:
-  TAG: ai-1
+  TAG: ai-2
   SRC_URL: https://files.pythonhosted.org/packages/6c/50/e3eba8a25c3927659da15d80bdc3f5ce8692f4f7cda16eeabde5185e1164/llama_cpp_python-0.3.38.tar.gz
   SRC_SHA256: 0570c9736b5e2a239b651da18687238eeba7fc2369dcdfd8cbb009dc1321e23f
   VULKAN_VERSION: 1.4.313.2
@@ -53,7 +60,7 @@ jobs:
           cd llama.cpp
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake \
             -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_VULKAN=ON \
-            -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+            -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
           cmake --build build --config Release -j 4 --target llama-server
           ls build/bin/Release
       - name: Package
@@ -63,11 +70,17 @@ jobs:
           mkdir -p "$P"
           cp llama.cpp/build/bin/Release/*.exe llama.cpp/build/bin/Release/*.dll "$P/"
           cp llama.cpp/LICENSE "$P/LICENSE-llama.cpp-MIT.txt"
+          # the Microsoft C/C++ runtime next to the server (app-local), so it runs on a PC without the Visual C++ Redistributable
+          CRT="$(cygpath -u "$VCToolsRedistDir")x64/Microsoft.VC143.CRT"
+          ls "$CRT"
+          cp "$CRT"/*.dll "$P/"
           cat > "$P/SOURCE.txt" <<EOF
           llama.cpp server, built unmodified from the llama.cpp source inside llama-cpp-python 0.3.38 (PyPI):
           $SRC_URL (SHA-256 $SRC_SHA256).
           License: MIT (LICENSE-llama.cpp-MIT.txt). Build recipe: .github/workflows/ai.yml in https://github.com/jacob-roddy/recon4g-splat-engine
           It is a separate program; Recon4G runs it on the user's own computer.
+          The msvcp140*.dll, vcruntime140*.dll and other *140*.dll files are the Microsoft Visual C++ Redistributable runtime
+          (Microsoft Visual Studio license, redistributable files), copied unmodified from Visual Studio.
           EOF
           "$P/llama-server.exe" --version
           "$P/llama-server.exe" --list-devices || true
@@ -125,11 +138,12 @@ jobs:
         run: |
           mkdir dist && cd dist
           gh run download "${{ inputs.run_id }}" -R "$GITHUB_REPOSITORY" -n ai-engine
-          gh run download "${{ inputs.run_id }}" -R "$GITHUB_REPOSITORY" -n ai-model
+          gh run download "${{ inputs.model_run_id }}" -R "$GITHUB_REPOSITORY" -n ai-model
           ls -la
           cat > notes.md <<EOF
           The AI helper for Recon4G's ForgeMotion (runs on the user's own Windows PC; nothing is sent anywhere).
-          - r4g-ai-engine-windows.zip: llama.cpp server (MIT), built unmodified from the llama.cpp source in llama-cpp-python 0.3.38 (PyPI). Build recipe: .github/workflows/ai.yml (run ${{ inputs.run_id }}).
+          - r4g-ai-engine-windows.zip: llama.cpp server (MIT), built unmodified from the llama.cpp source in llama-cpp-python 0.3.38 (PyPI), with the Microsoft Visual C++ runtime DLLs. Build recipe: .github/workflows/ai.yml (run ${{ inputs.run_id }}).
+          - Changed from ai-1: only the engine. ai-1's engine stopped while loading the model on Windows; the model files are the same.
           - qwen3.5-9b-*: Qwen 3.5 9B (Apache License 2.0), unmodified; the model file is cut into parts in order. See MODEL-LICENSE.txt.
 
           SHA-256:

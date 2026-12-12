@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+env:
+  ENGINE_RUN: ''   # empty = the engine of release ai-1; a run number = the engine built by that ai.yml run
 jobs:
   check:
     runs-on: windows-2022
@@ -20,6 +23,7 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release download ai-1 -R "$GITHUB_REPOSITORY" -D dl
+          if [ -n "$ENGINE_RUN" ]; then rm dl/r4g-ai-engine-windows.zip*; gh run download "$ENGINE_RUN" -R "$GITHUB_REPOSITORY" -n ai-engine -D dl; fi   # a new engine build
           cd dl && sha256sum -c r4g-ai-engine-windows.zip.sha256 && sha256sum -c model.parts.sha256
           cat qwen3.5-9b-q4_k_m.gguf.part000 qwen3.5-9b-q4_k_m.gguf.part001 qwen3.5-9b-q4_k_m.gguf.part002 > qwen3.5-9b-q4_k_m.gguf
           rm qwen3.5-9b-q4_k_m.gguf.part*
