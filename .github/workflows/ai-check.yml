@@ -64,4 +64,3 @@ jobs:
           Try-Run 'fitoff' @('--mmproj','dl\qwen3.5-9b-mmproj-f16.gguf','--jinja','--no-webui','-fit','off')
           Try-Run 'nommproj' @('--jinja','--no-webui')
           Try-Run 'bare' @()
-          Try-Run 'nommap' @('--no-mmap','-fit','off')
