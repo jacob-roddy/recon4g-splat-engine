@@ -24,7 +24,7 @@ jobs:
           cat qwen3.5-9b-q4_k_m.gguf.part000 qwen3.5-9b-q4_k_m.gguf.part001 qwen3.5-9b-q4_k_m.gguf.part002 > qwen3.5-9b-q4_k_m.gguf
           rm qwen3.5-9b-q4_k_m.gguf.part*
           sha256sum -c model.sha256
-          mkdir eng && tar -xf r4g-ai-engine-windows.zip -C eng && ls -la eng/*/
+          mkdir eng && /c/Windows/System32/tar.exe -xf r4g-ai-engine-windows.zip -C eng && ls -la eng/*/   # Windows' own tar, as the app uses
       - name: Leave the graphics-card part out
         if: matrix.variant == 'no-vulkan'
         shell: bash
